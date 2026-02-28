@@ -113,6 +113,8 @@ mod tests {
             lower_air_gap: 0.0,
             enclosure_width: 20.0 * w,
             enclosure_material: Material::aluminum(),
+            strip_plating: vec![],
+            enclosure_plating: vec![],
         }
     }
 

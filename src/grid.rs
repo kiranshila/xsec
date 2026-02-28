@@ -227,7 +227,8 @@ fn classify_node(
         return NodeType::DirichletGnd;
     }
     // Strip conductor — check before Neumann so symmetry-plane strip nodes
-    // are properly fixed at phi=1 rather than treated as free variables
+    // are properly fixed at phi=1 rather than treated as free variables.
+    // Plating thickness is NOT added here; see README "Conductor plating".
     let half_strip = geom.strip_width / 2.0;
     let y_strip_bot = geom.lower_air_gap + geom.substrate_thickness;
     let y_strip_top = y_strip_bot + geom.strip_thickness;
@@ -287,6 +288,8 @@ mod tests {
             lower_air_gap: 7e-3,
             enclosure_width: 20e-3,
             enclosure_material: Material::aluminum(),
+            strip_plating: vec![],
+            enclosure_plating: vec![],
         }
     }
 
@@ -431,6 +434,8 @@ mod tests {
             lower_air_gap: 0.0,
             enclosure_width: 20e-3,
             enclosure_material: Material::aluminum(),
+            strip_plating: vec![],
+            enclosure_plating: vec![],
         }
     }
 

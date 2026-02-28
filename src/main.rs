@@ -11,11 +11,10 @@ use crate::{geometry::Geometry, grid::Grid, postprocess::*};
 use anyhow::Result;
 use clap::Parser;
 use cli::Cli;
-use config::{Material, SweepPoint};
+use config::SweepPoint;
 use indicatif::{ProgressBar, ProgressStyle};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::f64::consts::PI;
 use std::io::Write;
 use std::time::Instant;
 
@@ -133,9 +132,14 @@ fn converge_grids(geom: &Geometry, params: &SolverParams) -> Result<ConvergedGri
         let wf_est = richardson_extrapolate(&wall_history)
             .map(|(v, _)| v)
             .unwrap_or(rf.wall_factor);
-        let r_s = |m: &Material| (PI * params.frequency * MU_0 * m.mu_r / m.sigma).sqrt();
-        let r_cur =
-            r_s(&geom.strip_material) * sf_est + r_s(&geom.enclosure_material) * wf_est;
+        let rs_strip =
+            surface_resistance(&geom.strip_material, &geom.strip_plating, params.frequency);
+        let rs_wall = surface_resistance(
+            &geom.enclosure_material,
+            &geom.enclosure_plating,
+            params.frequency,
+        );
+        let r_cur = rs_strip * sf_est + rs_wall * wf_est;
 
         r_delta = (r_cur - r_prev).abs() / r_prev.abs();
         r_prev = r_cur;
@@ -285,9 +289,14 @@ fn main() -> Result<()> {
             let wf_est = richardson_extrapolate(&wall_history)
                 .map(|(v, _)| v)
                 .unwrap_or(rf.wall_factor);
-            let r_s = |m: &Material| (PI * params.frequency * MU_0 * m.mu_r / m.sigma).sqrt();
-            let r_cur = r_s(&geom.strip_material) * sf_est
-                + r_s(&geom.enclosure_material) * wf_est;
+            let rs_strip =
+                surface_resistance(&geom.strip_material, &geom.strip_plating, params.frequency);
+            let rs_wall = surface_resistance(
+                &geom.enclosure_material,
+                &geom.enclosure_plating,
+                params.frequency,
+            );
+            let r_cur = rs_strip * sf_est + rs_wall * wf_est;
 
             let r_raw = rf.resistance(&geom, params.frequency);
             let r_delta = (r_cur - r_prev).abs() / r_prev.abs();
@@ -493,6 +502,8 @@ mod tests {
             lower_air_gap: 0.0,
             enclosure_width: 20.0 * w,
             enclosure_material: Material::aluminum(),
+            strip_plating: vec![],
+            enclosure_plating: vec![],
         }
     }
 
@@ -507,6 +518,8 @@ mod tests {
             lower_air_gap: 7e-3,
             enclosure_width: 20e-3,
             enclosure_material: Material::aluminum(),
+            strip_plating: vec![],
+            enclosure_plating: vec![],
         }
     }
 
@@ -604,9 +617,7 @@ mod tests {
     /// f_k = 100 + 10·(0.5)^k converges to f_∞=100 with α=1.
     #[test]
     fn richardson_known_sequence() {
-        let values: Vec<f64> = (0..6)
-            .map(|k| 100.0 + 10.0 * 0.5_f64.powi(k))
-            .collect();
+        let values: Vec<f64> = (0..6).map(|k| 100.0 + 10.0 * 0.5_f64.powi(k)).collect();
         // values: 110, 105, 102.5, 101.25, 100.625, 100.3125
         let (f_inf, alpha) = richardson_extrapolate(&values).unwrap();
         assert!(
@@ -639,6 +650,132 @@ mod tests {
             eps_eff < 2.2,
             "eps_eff={:.4} should be < eps_r=2.2",
             eps_eff
+        );
+    }
+
+    /// Bare copper via surface_resistance() must match √(πfμ₀/σ) exactly.
+    #[test]
+    fn surface_resistance_bare_copper() {
+        use std::f64::consts::PI;
+        let cu = Material::copper();
+        let freq = 2e9;
+        let expected = (PI * freq * MU_0 * cu.mu_r / cu.sigma).sqrt();
+        let got = surface_resistance(&cu, &[], freq);
+        let rel_err = (got - expected).abs() / expected;
+        assert!(
+            rel_err < 1e-12,
+            "bare copper Rs={:.6e}, expected {:.6e}, err={:.2e}",
+            got,
+            expected,
+            rel_err
+        );
+    }
+
+    /// Thick single plating layer (>> skin depth) should approach that layer's bulk Rs.
+    #[test]
+    fn surface_resistance_thick_plating() {
+        use crate::config::PlatingLayer;
+        use std::f64::consts::PI;
+        let cu = Material::copper();
+        let ni = Material::nickel();
+        let freq = 2e9;
+        // Nickel skin depth at 2 GHz: δ = 1/√(πfμ₀μᵣσ) ≈ 0.3 μm
+        // 100 μm >> δ, so Rs should approach nickel's bulk value
+        let plating = vec![PlatingLayer {
+            material: ni.clone(),
+            thickness: 100e-6,
+        }];
+        let got = surface_resistance(&cu, &plating, freq);
+        let ni_bulk = (PI * freq * MU_0 * ni.mu_r / ni.sigma).sqrt();
+        let rel_err = (got - ni_bulk).abs() / ni_bulk;
+        assert!(
+            rel_err < 1e-6,
+            "thick Ni plating Rs={:.6e}, expected Ni bulk {:.6e}, err={:.2e}",
+            got,
+            ni_bulk,
+            rel_err
+        );
+    }
+
+    /// Thin single plating layer (<< skin depth) should approach bulk Rs.
+    #[test]
+    fn surface_resistance_thin_plating() {
+        use crate::config::PlatingLayer;
+        use std::f64::consts::PI;
+        let cu = Material::copper();
+        let au = Material::gold();
+        let freq = 1e9;
+        // Gold skin depth at 1 GHz: δ = 1/√(πfμ₀σ) ≈ 2.5 μm
+        // 1 nm << δ, so Rs should be very close to copper's bulk value
+        let plating = vec![PlatingLayer {
+            material: au,
+            thickness: 1e-9,
+        }];
+        let got = surface_resistance(&cu, &plating, freq);
+        let cu_bulk = (PI * freq * MU_0 * cu.mu_r / cu.sigma).sqrt();
+        let rel_err = (got - cu_bulk).abs() / cu_bulk;
+        assert!(
+            rel_err < 1e-4,
+            "thin Au plating Rs={:.6e}, expected Cu bulk {:.6e}, err={:.2e}",
+            got,
+            cu_bulk,
+            rel_err
+        );
+    }
+
+    /// ENIG plating at 2 GHz: Rs must be between bare copper and bulk nickel.
+    ///
+    /// 5 μm nickel (~17 skin depths) screens the copper below completely.
+    /// The thin gold flash (0.05 μm ≈ 0.03δ_Au) seems negligible, but the
+    /// gold-nickel impedance ratio is ~17:1 (η_Ni/η_Au), so even a very thin
+    /// low-impedance layer significantly reduces the input impedance. ENIG Rs
+    /// ends up ~19% below bulk nickel Rs — this is correct and matches the
+    /// transmission-line cascade physics.
+    #[test]
+    fn surface_resistance_enig() {
+        use crate::config::PlatingLayer;
+        use std::f64::consts::PI;
+        let cu = Material::copper();
+        let ni = Material::nickel();
+        let freq = 2e9;
+        let cu_rs = surface_resistance(&cu, &[], freq);
+        let ni_rs = (PI * freq * MU_0 * ni.mu_r / ni.sigma).sqrt();
+        let enig = vec![
+            PlatingLayer {
+                material: Material::nickel(),
+                thickness: 5e-6,
+            },
+            PlatingLayer {
+                material: Material::gold(),
+                thickness: 0.05e-6,
+            },
+        ];
+        let enig_rs = surface_resistance(&cu, &enig, freq);
+        assert!(
+            enig_rs > cu_rs * 5.0,
+            "ENIG Rs={:.6e} should be >> bare Cu Rs={:.6e}",
+            enig_rs,
+            cu_rs
+        );
+        assert!(
+            enig_rs < ni_rs,
+            "ENIG Rs={:.6e} should be < bulk Ni Rs={:.6e} (gold shunts nickel)",
+            enig_rs,
+            ni_rs
+        );
+        // Without the gold, 5μm Ni over Cu should give ≈ bulk Ni Rs
+        let ni_only = vec![PlatingLayer {
+            material: Material::nickel(),
+            thickness: 5e-6,
+        }];
+        let ni_only_rs = surface_resistance(&cu, &ni_only, freq);
+        let ni_err = (ni_only_rs - ni_rs).abs() / ni_rs;
+        assert!(
+            ni_err < 1e-6,
+            "5μm Ni (no Au) Rs={:.6e} should match bulk Ni Rs={:.6e}, err={:.2e}",
+            ni_only_rs,
+            ni_rs,
+            ni_err
         );
     }
 }

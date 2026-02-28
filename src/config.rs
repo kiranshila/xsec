@@ -34,6 +34,7 @@ impl MaterialRef {
                 "aluminum" => Ok(Material::aluminum()),
                 "nickel" => Ok(Material::nickel()),
                 "gold" => Ok(Material::gold()),
+                "palladium" => Ok(Material::palladium()),
                 "ro5880" => Ok(Material::ro5880()),
                 "zyf300ca-c" => Ok(Material::zyf300ca_c()),
                 "zyf255da" => Ok(Material::zyf255da()),
@@ -103,6 +104,10 @@ impl Material {
         Self::conductor(4.1e7, 1.0)
     }
 
+    pub const fn palladium() -> Self {
+        Self::conductor(9.5e6, 1.0)
+    }
+
     pub const fn ro5880() -> Self {
         Self::dielectric(2.2, 0.0009)
     }
@@ -132,6 +137,20 @@ impl Material {
     pub fn is_dielectric(&self) -> bool {
         !self.is_conductor()
     }
+}
+
+/// A plating layer as specified in the config file (with MaterialRef, needs resolving).
+#[derive(Deserialize, Clone, Debug)]
+pub struct PlatingLayerConfig {
+    pub material: MaterialRef,
+    pub thickness: f64,
+}
+
+/// A resolved plating layer (with Material).
+#[derive(Clone, Debug)]
+pub struct PlatingLayer {
+    pub material: Material,
+    pub thickness: f64,
 }
 
 /// A parameter that can be a single value or a list of values for sweeping.
@@ -203,6 +222,10 @@ pub enum GeometryConfig {
         enclosure_width: FloatParam,
         enclosure_material: Param<MaterialRef>,
         strip_material: Param<MaterialRef>,
+        #[serde(default)]
+        strip_plating: Vec<PlatingLayerConfig>,
+        #[serde(default)]
+        enclosure_plating: Vec<PlatingLayerConfig>,
     },
 }
 
@@ -237,6 +260,8 @@ pub struct SweepPoint {
     pub enclosure_width: f64,
     pub enclosure_material_ref: MaterialRef,
     pub strip_material_ref: MaterialRef,
+    pub strip_plating: Vec<PlatingLayerConfig>,
+    pub enclosure_plating: Vec<PlatingLayerConfig>,
     pub frequency: f64,
 }
 
@@ -273,6 +298,8 @@ impl Config {
                 enclosure_width,
                 enclosure_material,
                 strip_material,
+                strip_plating,
+                enclosure_plating,
             } => {
                 let sw = strip_width.values();
                 let st = strip_thickness.values();
@@ -332,6 +359,8 @@ impl Config {
                         enclosure_width: ew[ewi],
                         enclosure_material_ref: em[emi].clone(),
                         strip_material_ref: sm[smi].clone(),
+                        strip_plating: strip_plating.clone(),
+                        enclosure_plating: enclosure_plating.clone(),
                         frequency: freq[fi],
                     });
                 }
@@ -353,6 +382,8 @@ impl Config {
                 enclosure_width,
                 enclosure_material,
                 strip_material,
+                strip_plating: _,
+                enclosure_plating: _,
             } => {
                 if strip_width.len() > 1 {
                     dims.push(("strip_width", strip_width.len()));

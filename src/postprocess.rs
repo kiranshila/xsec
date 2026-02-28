@@ -1,4 +1,4 @@
-use crate::config::Material;
+use crate::config::{Material, PlatingLayer};
 use crate::geometry::Geometry;
 use crate::grid::{Grid, NodeType};
 use crate::solver;
@@ -167,6 +167,66 @@ pub fn extract_inductance(c0: f64) -> f64 {
     MU_0 * EPSILON_0 / c0
 }
 
+/// Surface resistance for a conductor with optional plating layers.
+///
+/// For bare conductors (empty plating), returns the classical Rs = sqrt(πfμ₀μᵣ/σ).
+/// For plated conductors, cascades through the layer stack using the transmission-line
+/// analogy: each layer is a lossy TL section with wave impedance η and propagation
+/// constant γ = (1+j)/δ. Starting from the semi-infinite bulk (Z = η_bulk), each
+/// plating layer transforms the impedance:
+///
+///   Z_in = η · (Z_load·cosh(γt) + η·sinh(γt)) / (η·cosh(γt) + Z_load·sinh(γt))
+///
+/// Returns Re(Z_in) at the outermost surface.
+///
+/// Note: plating only affects Rs, not the 2D field solve. The conductor Dirichlet
+/// block uses strip_width/strip_thickness alone — plating thickness is not added
+/// to the conductor geometry (it is negligibly thin for C/L/Z₀ purposes).
+pub fn surface_resistance(bulk: &Material, plating: &[PlatingLayer], freq: f64) -> f64 {
+    // Complex number operations on (re, im) tuples
+    let c_mul = |a: (f64, f64), b: (f64, f64)| -> (f64, f64) {
+        (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
+    };
+    let c_add = |a: (f64, f64), b: (f64, f64)| -> (f64, f64) { (a.0 + b.0, a.1 + b.1) };
+    let c_div = |a: (f64, f64), b: (f64, f64)| -> (f64, f64) {
+        let d = b.0 * b.0 + b.1 * b.1;
+        ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
+    };
+    // cosh(a+jb) = cosh(a)cos(b) + j·sinh(a)sin(b)
+    let c_cosh = |z: (f64, f64)| -> (f64, f64) { (z.0.cosh() * z.1.cos(), z.0.sinh() * z.1.sin()) };
+    // sinh(a+jb) = sinh(a)cos(b) + j·cosh(a)sin(b)
+    let c_sinh = |z: (f64, f64)| -> (f64, f64) { (z.0.sinh() * z.1.cos(), z.0.cosh() * z.1.sin()) };
+
+    // Wave impedance for a good conductor: η = √(jωμ/σ) = (1+j)·√(πfμ₀μᵣ/σ)
+    let eta = |m: &Material| -> (f64, f64) {
+        let rs = (PI * freq * MU_0 * m.mu_r / m.sigma).sqrt();
+        (rs, rs) // (1+j) · rs
+    };
+    // Propagation constant: γ = (1+j)/δ where δ = 1/sqrt(πfμ₀μᵣσ)
+    let gamma = |m: &Material| -> (f64, f64) {
+        let inv_delta = (PI * freq * MU_0 * m.mu_r * m.sigma).sqrt();
+        (inv_delta, inv_delta) // (1+j) · 1/δ
+    };
+
+    // Start with semi-infinite bulk
+    let mut z = eta(bulk);
+
+    // Cascade outward through plating layers (inside-out order)
+    for layer in plating {
+        let eta_k = eta(&layer.material);
+        let gt = c_mul(gamma(&layer.material), (layer.thickness, 0.0));
+        let cosh_gt = c_cosh(gt);
+        let sinh_gt = c_sinh(gt);
+
+        // Z_in = η_k · (Z_load·cosh + η_k·sinh) / (η_k·cosh + Z_load·sinh)
+        let num = c_add(c_mul(z, cosh_gt), c_mul(eta_k, sinh_gt));
+        let den = c_add(c_mul(eta_k, cosh_gt), c_mul(z, sinh_gt));
+        z = c_mul(eta_k, c_div(num, den));
+    }
+
+    z.0 // Re(Z_in) = surface resistance
+}
+
 /// Frequency-independent resistance geometric factors (power-current method).
 ///
 /// R_strip = Rs_strip · strip_factor, R_wall = Rs_wall · wall_factor,
@@ -197,10 +257,9 @@ pub struct ResistanceFactors {
 
 impl ResistanceFactors {
     pub fn resistance(&self, geom: &Geometry, freq: f64) -> (f64, f64) {
-        let r_s = |m: &Material| -> f64 { (PI * freq * MU_0 * m.mu_r / m.sigma).sqrt() };
-        let r_strip = r_s(&geom.strip_material) * self.strip_factor;
-        let r_wall = r_s(&geom.enclosure_material) * self.wall_factor;
-        (r_strip, r_wall)
+        let rs_strip = surface_resistance(&geom.strip_material, &geom.strip_plating, freq);
+        let rs_wall = surface_resistance(&geom.enclosure_material, &geom.enclosure_plating, freq);
+        (rs_strip * self.strip_factor, rs_wall * self.wall_factor)
     }
 }
 

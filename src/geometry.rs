@@ -1,4 +1,4 @@
-use crate::config::{Material, SweepPoint};
+use crate::config::{Material, PlatingLayer, SweepPoint};
 use anyhow::Result;
 
 #[derive(Clone)]
@@ -12,6 +12,8 @@ pub struct Geometry {
     pub lower_air_gap: f64,
     pub enclosure_width: f64,
     pub enclosure_material: Material,
+    pub strip_plating: Vec<PlatingLayer>,
+    pub enclosure_plating: Vec<PlatingLayer>,
 }
 
 impl Geometry {
@@ -44,6 +46,31 @@ pub fn from_sweep_point(pt: &SweepPoint) -> Result<Geometry> {
         "enclosure_material must be a conductor"
     );
 
+    let resolve_plating =
+        |layers: &[crate::config::PlatingLayerConfig], label: &str| -> Result<Vec<PlatingLayer>> {
+            layers
+                .iter()
+                .enumerate()
+                .map(|(i, lc)| {
+                    let mat = lc.material.resolve()?;
+                    anyhow::ensure!(
+                        mat.is_conductor(),
+                        "{} plating layer {} ({}) must be a conductor",
+                        label,
+                        i,
+                        lc.material.name()
+                    );
+                    Ok(PlatingLayer {
+                        material: mat,
+                        thickness: lc.thickness,
+                    })
+                })
+                .collect()
+        };
+
+    let strip_plating = resolve_plating(&pt.strip_plating, "strip")?;
+    let enclosure_plating = resolve_plating(&pt.enclosure_plating, "enclosure")?;
+
     Ok(Geometry {
         strip_width: pt.strip_width,
         strip_thickness: pt.strip_thickness,
@@ -54,5 +81,7 @@ pub fn from_sweep_point(pt: &SweepPoint) -> Result<Geometry> {
         lower_air_gap: pt.lower_air_gap,
         enclosure_width: pt.enclosure_width,
         enclosure_material,
+        strip_plating,
+        enclosure_plating,
     })
 }
