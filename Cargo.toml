@@ -1,0 +1,17 @@
+[package]
+name = "xsec"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+faer = "0.24"
+vtkio = { version = "0.7.0-rc1", default-features = false }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+rayon = "1"
+indicatif = "0.18"
+
+[profile.release]
+lto = true
